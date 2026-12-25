@@ -22,12 +22,11 @@ concurrency:
 
 jobs:
   release:
-    name: Version, Publish to npm (OIDC) & GitHub Release
+    name: Version, Publish to npm & GitHub Release
     if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'chore(release):'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      id-token: write
     outputs:
       released: ${{ steps.publish_state.outputs.released }}
       tag: ${{ steps.publish_state.outputs.tag }}
@@ -81,13 +80,23 @@ jobs:
           echo "should_release=true" >> "$GITHUB_OUTPUT"
           echo "bump=$BUMP" >> "$GITHUB_OUTPUT"
 
+      - name: Verify NPM_TOKEN secret
+        if: steps.detect.outputs.should_release == 'true'
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NPM_TOKEN" ]; then
+            echo "Error: NPM_TOKEN secret is not set. Add it under sorocrew Organization -> Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
       - name: Install pnpm
         if: steps.detect.outputs.should_release == 'true'
         uses: pnpm/action-setup@v4
         with:
           version: 9
 
-      - name: Setup Node.js 24 (npm 11.5+ for OIDC)
+      - name: Setup Node.js
         if: steps.detect.outputs.should_release == 'true'
         uses: actions/setup-node@v4
         with:
@@ -115,11 +124,15 @@ jobs:
           echo "tag=$NEW_TAG" >> "$GITHUB_OUTPUT"
           echo "Bumped version to $NEW_TAG"
 
-      - name: Publish to npm via OIDC Trusted Publishing
+      - name: Publish to npm
         if: steps.detect.outputs.should_release == 'true'
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          npm --version
+          export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/.npmrc"
+          echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}" > "$NPM_CONFIG_USERCONFIG"
           npm publish --access public
+          rm -f "$NPM_CONFIG_USERCONFIG"
 
       - name: Push release commit, tag, and sync dev
         if: steps.detect.outputs.should_release == 'true'
