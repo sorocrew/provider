@@ -6,9 +6,9 @@
 
 ![SoroCrew Logo](./crew-logo-white.svg)
 
-> **Injected window.stellar & Freighter-compatible Mock Wallet SDK** for Soroban dApp testing inside SoroCrew Studio.
+> **Injected `window.stellar` & Freighter-compatible Wallet Provider SDK** for Soroban dApp testing inside SoroCrew Studio.
 
-`@sorocrew/provider` injects `window.sorocrew` and `window.freighter` into any web application testing frame. It enables dApp developers to test network switching, account keypairs, and Soroban contract signing without relying on browser extension popups.
+`@sorocrew/provider` injects `window.sorocrew`, `window.freighter`, and `window.stellar.freighter` into your dApp and connects bidirectionally to **SoroCrew Studio** over `postMessage`. It syncs live network switches, active test accounts, real Ed25519 signing requests, and real-time provider call logs without relying on browser extension popups.
 
 ---
 
@@ -27,19 +27,59 @@ pnpm add @sorocrew/provider
 ### In your dApp Frontend
 
 ```typescript
-import { isConnected, getPublicKey, getNetwork } from '@sorocrew/provider';
+import {
+  isConnected,
+  getPublicKey,
+  getNetwork,
+  getNetworkDetails,
+  signTransaction,
+  on,
+} from '@sorocrew/provider';
 
 // Check if provider is available
 const connected = await isConnected();
 
-// Fetch active signer public key
+// Fetch active signer public key and network details
 const publicKey = await getPublicKey();
-console.log('Active Public Key:', publicKey);
+const network = await getNetwork();
+const details = await getNetworkDetails();
 
-// Listen to Network Changes triggered by SoroCrew Studio Header Toggler
-window.sorocrew.on('networkChange', (details) => {
-  console.log('Switched to network:', details.networkUrl);
+// Sign a Stellar Transaction XDR via SoroCrew Studio's active test keypair
+const signedXdr = await signTransaction(unsignedXdr, {
+  networkPassphrase: details.networkPassphrase,
 });
+
+// Listen to Network & Account Changes triggered by SoroCrew Studio Header
+on('networkChange', (nextDetails) => {
+  console.log('Switched to network:', nextDetails.networkUrl);
+});
+
+on('accountChange', (nextPublicKey) => {
+  console.log('Switched active signer:', nextPublicKey);
+});
+```
+
+### Custom Signer (Standalone / Unit Tests)
+
+When running outside a SoroCrew Studio iframe, you can attach a custom signer via `provider.setSigner(...)` or instantiate `new SoroCrewProvider({ signer })`:
+
+```typescript
+import { provider } from '@sorocrew/provider';
+
+provider.setSigner({
+  signTransaction: async (xdr, opts) => myCustomSign(xdr, opts),
+});
+```
+
+---
+
+## Development & Testing
+
+```bash
+pnpm install
+pnpm run typecheck
+pnpm run build
+pnpm test
 ```
 
 ---
