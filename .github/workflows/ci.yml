@@ -34,3 +34,6 @@ jobs:
 
       - name: Build Provider Library
         run: pnpm run build
+
+      - name: Run Unit Tests
+        run: pnpm test
