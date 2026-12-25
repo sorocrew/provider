@@ -1,0 +1,190 @@
+name: Release & Publish
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: 'SemVer bump type (auto detects from commits since last tag)'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Version, Publish to npm (OIDC) & GitHub Release
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'chore(release):'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    outputs:
+      released: ${{ steps.publish_state.outputs.released }}
+      tag: ${{ steps.publish_state.outputs.tag }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect release bump
+        id: detect
+        shell: bash
+        run: |
+          LAST_TAG=$(git describe --tags --abbrev=0 --match "v*" 2>/dev/null || echo "")
+          MANUAL_BUMP="${{ inputs.bump || 'auto' }}"
+
+          if [ "$MANUAL_BUMP" != "auto" ]; then
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "bump=$MANUAL_BUMP" >> "$GITHUB_OUTPUT"
+            echo "Manual release requested with bump=$MANUAL_BUMP"
+            exit 0
+          fi
+
+          if [ -n "$LAST_TAG" ]; then
+            CHANGED=$(git diff --name-only "$LAST_TAG"..HEAD -- src/ package.json README.md)
+            LOG_RANGE="$LAST_TAG..HEAD"
+          else
+            CHANGED="initial"
+            LOG_RANGE="HEAD"
+          fi
+
+          if [ -z "$CHANGED" ]; then
+            echo "No package files changed since $LAST_TAG; skipping release."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          SUBJECTS=$(git log "$LOG_RANGE" --format="%s")
+          BODIES=$(git log "$LOG_RANGE" --format="%B")
+
+          if echo "$BODIES" | grep -q "BREAKING CHANGE" || echo "$SUBJECTS" | grep -Eq '^[a-z]+(\([^)]+\))?!:'; then
+            BUMP="major"
+          elif echo "$SUBJECTS" | grep -Eq '^feat(\([^)]+\))?:'; then
+            BUMP="minor"
+          else
+            BUMP="patch"
+          fi
+
+          echo "Detected changes since ${LAST_TAG:-beginning}; bump=$BUMP"
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+          echo "bump=$BUMP" >> "$GITHUB_OUTPUT"
+
+      - name: Install pnpm
+        if: steps.detect.outputs.should_release == 'true'
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js 24 (npm 11.5+ for OIDC)
+        if: steps.detect.outputs.should_release == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        if: steps.detect.outputs.should_release == 'true'
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Typecheck, build & test
+        if: steps.detect.outputs.should_release == 'true'
+        run: |
+          pnpm run typecheck
+          pnpm test
+
+      - name: Bump version
+        id: version
+        if: steps.detect.outputs.should_release == 'true'
+        run: |
+          git checkout -- pnpm-lock.yaml 2>/dev/null || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          NEW_TAG=$(npm version "${{ steps.detect.outputs.bump }}" -m "chore(release): v%s [skip ci]")
+          echo "tag=$NEW_TAG" >> "$GITHUB_OUTPUT"
+          echo "Bumped version to $NEW_TAG"
+
+      - name: Publish to npm via OIDC Trusted Publishing
+        if: steps.detect.outputs.should_release == 'true'
+        run: |
+          npm --version
+          npm publish --access public
+
+      - name: Push release commit, tag, and sync dev
+        if: steps.detect.outputs.should_release == 'true'
+        run: |
+          git push origin main --follow-tags
+          if git fetch origin dev 2>/dev/null; then
+            git checkout -B dev origin/dev
+            if git merge --ff-only main; then
+              git push origin dev
+            else
+              echo "Notice: dev has diverged from main; skipping automatic dev fast-forward."
+            fi
+            git checkout main
+          fi
+
+      - name: Create GitHub Release
+        if: steps.detect.outputs.should_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "${{ steps.version.outputs.tag }}" --generate-notes
+
+      - name: Record publish outputs
+        id: publish_state
+        run: |
+          if [ "${{ steps.detect.outputs.should_release }}" = "true" ]; then
+            echo "released=true" >> "$GITHUB_OUTPUT"
+            echo "tag=${{ steps.version.outputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "released=false" >> "$GITHUB_OUTPUT"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+          fi
+
+  publish-github-packages:
+    name: Publish to GitHub Packages
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout released tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js for GitHub Packages
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: 'https://npm.pkg.github.com'
+          scope: '@sorocrew'
+
+      - name: Install dependencies & build
+        run: |
+          pnpm install --no-frozen-lockfile
+          pnpm run build
+
+      - name: Publish to GitHub Packages
+        run: npm publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
