@@ -141,7 +141,7 @@ jobs:
           if git fetch origin dev 2>/dev/null; then
             git checkout -B dev origin/dev
             if git merge --ff-only main; then
-              git push origin dev
+              git push origin dev || echo "Notice: dev is protected; fast-forward dev from main manually or via PR."
             else
               echo "Notice: dev has diverged from main; skipping automatic dev fast-forward."
             fi
