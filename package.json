@@ -1,6 +1,6 @@
 {
   "name": "@sorocrew/provider",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Injected window.stellar & Freighter-compatible wallet provider SDK for Soroban dApp testing",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
